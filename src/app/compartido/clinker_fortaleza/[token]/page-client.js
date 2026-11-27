@@ -41,6 +41,9 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
 
+// Intervalos entre entradas mayores a esto (min) se consideran pausa y no cuentan en el ritmo operativo
+const UMBRAL_PAUSA_MIN = 120
+
 // Rangos por tipo de unidad
 const RANGOS = {
   VOLQUETA: { min: 14, max: 18 },
@@ -500,8 +503,9 @@ export default function ClientPage({ token }) {
     return flujoArray
   }, [registrosConFiltrosTabla])
 
-  const flujoPromedioPorHora = useMemo(() => {
-    if (registrosConFiltrosTabla.length === 0) return 0
+  // Ritmo global (incluye pausas de hasta 24h) y ritmo operativo (excluye pausas > UMBRAL_PAUSA_MIN)
+  const { flujoPromedioPorHora, ritmoSinPausas } = useMemo(() => {
+    if (registrosConFiltrosTabla.length === 0) return { flujoPromedioPorHora: 0, ritmoSinPausas: 0 }
 
     const registrosConHora = registrosConFiltrosTabla
       .filter(r => r.hora_entrada)
@@ -511,9 +515,12 @@ export default function ClientPage({ token }) {
         return da.valueOf() - db.valueOf()
       })
 
-    if (registrosConHora.length < 2) return estadisticas.totalNeto
+    if (registrosConHora.length < 2) {
+      return { flujoPromedioPorHora: estadisticas.totalNeto, ritmoSinPausas: estadisticas.totalNeto }
+    }
 
     let minutosActivos = 0
+    let minutosOperativos = 0
     for (let i = 1; i < registrosConHora.length; i++) {
       const fechaAnterior = dayjs(`${registrosConHora[i-1].fecha} ${registrosConHora[i-1].hora_entrada}`)
       const fechaActual = dayjs(`${registrosConHora[i].fecha} ${registrosConHora[i].hora_entrada}`)
@@ -522,11 +529,16 @@ export default function ClientPage({ token }) {
       if (diffMinutos > 0 && diffMinutos <= 24 * 60) {
         minutosActivos += diffMinutos
       }
+      if (diffMinutos > 0 && diffMinutos <= UMBRAL_PAUSA_MIN) {
+        minutosOperativos += diffMinutos
+      }
     }
 
-    const horasActivas = minutosActivos / 60
-    if (horasActivas <= 0) return estadisticas.totalNeto
-    return estadisticas.totalNeto / horasActivas
+    const calcular = (minutos) => minutos > 0 ? estadisticas.totalNeto / (minutos / 60) : estadisticas.totalNeto
+    return {
+      flujoPromedioPorHora: calcular(minutosActivos),
+      ritmoSinPausas: calcular(minutosOperativos)
+    }
   }, [registrosConFiltrosTabla, estadisticas.totalNeto])
 
   const meta = barco?.metas_json?.limites?.['CLF-001'] || 0
@@ -988,6 +1000,7 @@ export default function ClientPage({ token }) {
     { 'METRICA': 'EXCEDENTE (TM)', 'VALOR': fmtTM(excedente, 3) },
     { 'METRICA': 'PORCENTAJE DE META', 'VALOR': `${porcentajeMeta.toFixed(1)}%` },
     { 'METRICA': 'RITMO DE DESCARGA (TM/h)', 'VALOR': fmtTM(flujoPromedioPorHora, 1) },
+    { 'METRICA': `RITMO SIN PAUSAS > ${UMBRAL_PAUSA_MIN / 60}h (TM/h)`, 'VALOR': fmtTM(ritmoSinPausas, 1) },
     { 'METRICA': 'FILTRO APLICADO', 'VALOR': filtroTexto },
     { 'METRICA': 'FECHA EXPORTACION', 'VALOR': dayjs().tz(ZONA_HORARIA_SV).format('YYYY-MM-DD HH:mm:ss') },
   ]
@@ -1298,6 +1311,7 @@ export default function ClientPage({ token }) {
         
         /* KPI Grid - Compacto */
         .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+        .kpi-grid-5 { grid-template-columns: repeat(5, 1fr); }
         
         /* KPI Card - Horizontal */
         .kpi-card {
@@ -1309,9 +1323,13 @@ export default function ClientPage({ token }) {
           color: var(--blanco);
           position: relative;
           overflow: hidden;
-          display: flex;
+          /* Icono a la izquierda; valor arriba y título abajo para que el título no se corte */
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          grid-template-areas: "icon value" "icon label";
           align-items: center;
-          gap: 14px;
+          column-gap: 14px;
+          row-gap: 6px;
         }
         
         .kpi-card:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0,0,163,0.2); }
@@ -1353,14 +1371,18 @@ export default function ClientPage({ token }) {
           position: relative;
           z-index: 1;
           flex-shrink: 0;
+          grid-area: icon;
         }
-        
+
         .kpi-value {
-          font-size: 26px;
+          grid-area: value;
+          font-size: clamp(18px, 1.6vw, 26px);
           font-weight: 800;
           letter-spacing: -0.5px;
           line-height: 1;
           white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
           position: relative;
           z-index: 1;
         }
@@ -1372,15 +1394,17 @@ export default function ClientPage({ token }) {
         }
         
         .kpi-label {
+          grid-area: label;
           font-size: 11px;
           opacity: 0.75;
           text-transform: uppercase;
           letter-spacing: 0.5px;
           font-weight: 500;
-          white-space: nowrap;
+          line-height: 1.25;
+          white-space: normal;
+          overflow-wrap: break-word;
           position: relative;
           z-index: 1;
-          margin-left: auto;
         }
         
         /* Grid de 2 columnas para Progress + Prediction */
@@ -1731,7 +1755,7 @@ export default function ClientPage({ token }) {
           </div>
 
           {/* SEGUNDA FILA DE KPIs */}
-          <div className="kpi-grid">
+          <div className="kpi-grid kpi-grid-5">
             <div className="kpi-card">
               <div className="kpi-icon"><FiCheckCircle size={22} /></div>
               <div className="kpi-value">{estadisticas.porcentajeDentroRango.toFixed(1)}<small>%</small></div>
@@ -1751,6 +1775,11 @@ export default function ClientPage({ token }) {
               <div className="kpi-icon"><FiClock size={22} /></div>
               <div className="kpi-value">{flujoPromedioPorHora.toFixed(1)}<small> TM/h</small></div>
               <div className="kpi-label">Ritmo de Descarga</div>
+            </div>
+            <div className="kpi-card" title={`Excluye pausas mayores a ${UMBRAL_PAUSA_MIN / 60} h entre entradas`}>
+              <div className="kpi-icon"><FiActivity size={22} /></div>
+              <div className="kpi-value">{ritmoSinPausas.toFixed(1)}<small> TM/h</small></div>
+              <div className="kpi-label">Ritmo sin Pausas</div>
             </div>
           </div>
 
