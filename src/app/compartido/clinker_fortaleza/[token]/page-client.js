@@ -503,9 +503,9 @@ export default function ClientPage({ token }) {
     return flujoArray
   }, [registrosConFiltrosTabla])
 
-  // Ritmo global (incluye pausas de hasta 24h) y ritmo operativo (excluye pausas > UMBRAL_PAUSA_MIN)
-  const { flujoPromedioPorHora, ritmoSinPausas } = useMemo(() => {
-    if (registrosConFiltrosTabla.length === 0) return { flujoPromedioPorHora: 0, ritmoSinPausas: 0 }
+  // Ritmo operativo: TM totales / horas entre entradas consecutivas, excluyendo pausas > UMBRAL_PAUSA_MIN
+  const ritmoSinPausas = useMemo(() => {
+    if (registrosConFiltrosTabla.length === 0) return 0
 
     const registrosConHora = registrosConFiltrosTabla
       .filter(r => r.hora_entrada)
@@ -515,30 +515,21 @@ export default function ClientPage({ token }) {
         return da.valueOf() - db.valueOf()
       })
 
-    if (registrosConHora.length < 2) {
-      return { flujoPromedioPorHora: estadisticas.totalNeto, ritmoSinPausas: estadisticas.totalNeto }
-    }
+    if (registrosConHora.length < 2) return estadisticas.totalNeto
 
-    let minutosActivos = 0
     let minutosOperativos = 0
     for (let i = 1; i < registrosConHora.length; i++) {
       const fechaAnterior = dayjs(`${registrosConHora[i-1].fecha} ${registrosConHora[i-1].hora_entrada}`)
       const fechaActual = dayjs(`${registrosConHora[i].fecha} ${registrosConHora[i].hora_entrada}`)
       const diffMinutos = fechaActual.diff(fechaAnterior, 'minute')
 
-      if (diffMinutos > 0 && diffMinutos <= 24 * 60) {
-        minutosActivos += diffMinutos
-      }
       if (diffMinutos > 0 && diffMinutos <= UMBRAL_PAUSA_MIN) {
         minutosOperativos += diffMinutos
       }
     }
 
-    const calcular = (minutos) => minutos > 0 ? estadisticas.totalNeto / (minutos / 60) : estadisticas.totalNeto
-    return {
-      flujoPromedioPorHora: calcular(minutosActivos),
-      ritmoSinPausas: calcular(minutosOperativos)
-    }
+    if (minutosOperativos <= 0) return estadisticas.totalNeto
+    return estadisticas.totalNeto / (minutosOperativos / 60)
   }, [registrosConFiltrosTabla, estadisticas.totalNeto])
 
   const meta = barco?.metas_json?.limites?.['CLF-001'] || 0
@@ -999,7 +990,6 @@ export default function ClientPage({ token }) {
     { 'METRICA': 'FALTANTE (TM)', 'VALOR': fmtTM(faltante, 3) },
     { 'METRICA': 'EXCEDENTE (TM)', 'VALOR': fmtTM(excedente, 3) },
     { 'METRICA': 'PORCENTAJE DE META', 'VALOR': `${porcentajeMeta.toFixed(1)}%` },
-    { 'METRICA': 'RITMO DE DESCARGA (TM/h)', 'VALOR': fmtTM(flujoPromedioPorHora, 1) },
     { 'METRICA': `RITMO SIN PAUSAS > ${UMBRAL_PAUSA_MIN / 60}h (TM/h)`, 'VALOR': fmtTM(ritmoSinPausas, 1) },
     { 'METRICA': 'FILTRO APLICADO', 'VALOR': filtroTexto },
     { 'METRICA': 'FECHA EXPORTACION', 'VALOR': dayjs().tz(ZONA_HORARIA_SV).format('YYYY-MM-DD HH:mm:ss') },
@@ -1310,9 +1300,7 @@ export default function ClientPage({ token }) {
         }
         
         /* KPI Grid - Compacto */
-        .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
-        .kpi-grid-5 { grid-template-columns: repeat(5, 1fr); }
-        
+        .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }        
         /* KPI Card - Horizontal */
         .kpi-card {
           background: linear-gradient(135deg, #0000A3, #182A6E);
@@ -1755,7 +1743,7 @@ export default function ClientPage({ token }) {
           </div>
 
           {/* SEGUNDA FILA DE KPIs */}
-          <div className="kpi-grid kpi-grid-5">
+          <div className="kpi-grid">
             <div className="kpi-card">
               <div className="kpi-icon"><FiCheckCircle size={22} /></div>
               <div className="kpi-value">{estadisticas.porcentajeDentroRango.toFixed(1)}<small>%</small></div>
@@ -1770,11 +1758,6 @@ export default function ClientPage({ token }) {
               <div className="kpi-icon"><FiTrendingUp size={22} /></div>
               <div className="kpi-value">{fmtTM(meta, 3)}<small> TM</small></div>
               <div className="kpi-label">Meta Manifestada</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-icon"><FiClock size={22} /></div>
-              <div className="kpi-value">{flujoPromedioPorHora.toFixed(1)}<small> TM/h</small></div>
-              <div className="kpi-label">Ritmo de Descarga</div>
             </div>
             <div className="kpi-card" title={`Excluye pausas mayores a ${UMBRAL_PAUSA_MIN / 60} h entre entradas`}>
               <div className="kpi-icon"><FiActivity size={22} /></div>
@@ -1813,14 +1796,14 @@ export default function ClientPage({ token }) {
               </div>
             )}
 
-            {meta > 0 && faltante > 0 && flujoPromedioPorHora > 0 ? (
+            {meta > 0 && faltante > 0 && ritmoSinPausas > 0 ? (
               <div className="prediction-card">
                 <div className="prediction-title">PREDICCIÓN</div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                   <div>
                     <div className="prediction-time">
                       {(() => {
-                        const horasRestantes = faltante / flujoPromedioPorHora
+                        const horasRestantes = faltante / ritmoSinPausas
                         const ahora = dayjs().tz(ZONA_HORARIA_SV)
                         const horaEstimada = ahora.add(horasRestantes, 'hour')
                         return horaEstimada.format('HH:mm [hrs]')
@@ -1828,7 +1811,7 @@ export default function ClientPage({ token }) {
                     </div>
                     <div className="prediction-date">
                       {(() => {
-                        const horasRestantes = faltante / flujoPromedioPorHora
+                        const horasRestantes = faltante / ritmoSinPausas
                         const ahora = dayjs().tz(ZONA_HORARIA_SV)
                         const horaEstimada = ahora.add(horasRestantes, 'hour')
                         return horaEstimada.format('• DD/MM/YYYY')
@@ -1841,8 +1824,8 @@ export default function ClientPage({ token }) {
                       <div className="prediction-stat-label">Faltante</div>
                     </div>
                     <div>
-                      <div className="prediction-stat-value">{flujoPromedioPorHora.toFixed(1)}<span style={{ fontSize: '11px' }}> TM/h</span></div>
-                      <div className="prediction-stat-label">Ritmo actual</div>
+                      <div className="prediction-stat-value">{ritmoSinPausas.toFixed(1)}<span style={{ fontSize: '11px' }}> TM/h</span></div>
+                      <div className="prediction-stat-label">Ritmo sin pausas</div>
                     </div>
                   </div>
                 </div>
